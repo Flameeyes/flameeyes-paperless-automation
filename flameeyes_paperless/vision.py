@@ -231,7 +231,7 @@ async def cluster_with_llm(
     effective_model = config.vision_model
     client = ollama.AsyncClient(
         host=config.vision_ollama_url,
-        timeout=httpx.Timeout(connect=30.0, read=120.0, write=None, pool=None),
+        timeout=httpx.Timeout(connect=30.0, read=300.0, write=None, pool=None),
     )
 
     names_list = "\n".join(f"- {name}" for name in sorted(names))
@@ -247,7 +247,7 @@ async def cluster_with_llm(
             options=ollama.Options(temperature=0.0, num_ctx=8192),
         )
     except Exception as e:
-        LOGGER.warning("Entity clustering LLM call failed: %s", e)
+        LOGGER.warning("Entity clustering LLM call failed: %r", e)
         return []
 
     raw_text = (response.message.content or "").strip()
@@ -581,7 +581,7 @@ async def _refine_correspondent(
     effective_model = config.vision_model
     client = ollama.AsyncClient(
         host=config.vision_ollama_url,
-        timeout=httpx.Timeout(connect=30.0, read=120.0, write=None, pool=None),
+        timeout=httpx.Timeout(connect=30.0, read=300.0, write=None, pool=None),
     )
 
     existing_list = "\n".join(f"- {name}" for name in sorted(existing_names))
@@ -600,7 +600,7 @@ async def _refine_correspondent(
             options=ollama.Options(temperature=0.0, num_ctx=4096),
         )
     except Exception as e:
-        LOGGER.warning("Correspondent refinement LLM call failed: %s", e)
+        LOGGER.warning("Correspondent refinement LLM call failed: %r", e)
         return None
 
     raw_text = (response.message.content or "").strip()
