@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.12"
 
 [[package]]
@@ -529,6 +529,7 @@ dependencies = [
     { name = "aiohttp" },
     { name = "click" },
     { name = "click-log" },
+    { name = "httpx" },
     { name = "more-itertools" },
     { name = "ollama" },
     { name = "pdfrenamer" },
@@ -546,8 +547,9 @@ requires-dist = [
     { name = "aiohttp" },
     { name = "click" },
     { name = "click-log" },
+    { name = "httpx" },
     { name = "more-itertools" },
-    { name = "ollama", specifier = ">=0.6.1" },
+    { name = "ollama", specifier = ">=0.6.3" },
     { name = "pdfrenamer", git = "https://github.com/Flameeyes/pdfrename" },
     { name = "prometheus-client" },
     { name = "pymupdf", specifier = ">=1.27.1" },

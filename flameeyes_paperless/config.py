@@ -12,7 +12,11 @@ CONFIG_FILE: Final[Path] = Path("./paperless-automation.toml")
 
 
 class VisionConfig(TypedDict, total=False):
+    backend: str
     ollama_url: str
+    openai_url: str
+    openai_api_key: str
+    structured_output: bool
     model: str
     examples_dir: str
     max_few_shot_examples: int
@@ -54,8 +58,27 @@ class Config:
     vision: VisionConfig = dataclasses.field(default_factory=dict)
 
     @property
+    def vision_backend(self) -> str:
+        """API used to reach the LLM server: either "ollama" or "openai"."""
+        return self.vision.get("backend", "ollama")
+
+    @property
     def vision_ollama_url(self) -> str:
         return self.vision.get("ollama_url", "http://localhost:11434")
+
+    @property
+    def vision_openai_url(self) -> str:
+        """Base URL of the OpenAI-compatible API, including any /v1 suffix."""
+        return self.vision.get("openai_url", "http://localhost:8080/v1")
+
+    @property
+    def vision_openai_api_key(self) -> str | None:
+        return self.vision.get("openai_api_key")
+
+    @property
+    def vision_structured_output(self) -> bool | None:
+        """Whether to request schema-constrained output. None lets the backend decide."""
+        return self.vision.get("structured_output")
 
     @property
     def vision_model(self) -> str:
