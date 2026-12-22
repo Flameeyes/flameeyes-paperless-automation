@@ -17,6 +17,7 @@ from pdfrename.renamers import load_all_renamers
 
 from .config import Config
 from .identify import identify_document
+from .llm import VlmTimings
 from .session import ObjectNotFound, PaperlessSession
 from .utils import (
     LOGGER,
@@ -26,7 +27,6 @@ from .utils import (
 )
 from .vision import (
     FieldResult,
-    VlmTimings,
     cluster_with_llm,
     compare_results,
     document_to_vision_components,
@@ -970,11 +970,11 @@ async def vision_benchmark(
 
             timings_list = model_timings[model_name]
             count = len(timings_list) or 1
-            avg_load = sum(t.load_seconds for t in timings_list) / count
-            prompt_seconds = sum(t.prompt_eval_seconds for t in timings_list)
-            prompt_tokens = sum(t.prompt_tokens for t in timings_list)
-            eval_seconds = sum(t.eval_seconds for t in timings_list)
-            eval_tokens = sum(t.eval_tokens for t in timings_list)
+            avg_load = sum(t.load_seconds or 0 for t in timings_list) / count
+            prompt_seconds = sum(t.prompt_eval_seconds or 0 for t in timings_list)
+            prompt_tokens = sum(t.prompt_tokens or 0 for t in timings_list)
+            eval_seconds = sum(t.eval_seconds or 0 for t in timings_list)
+            eval_tokens = sum(t.eval_tokens or 0 for t in timings_list)
             avg_prompt = prompt_seconds / count
             prompt_rate = prompt_tokens / prompt_seconds if prompt_seconds else 0
             eval_rate = eval_tokens / eval_seconds if eval_seconds else 0

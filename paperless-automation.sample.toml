@@ -20,7 +20,18 @@ scan_software = [
 ]
 
 [vision]
+# API to use to reach the LLM server: "ollama", or "openai" for llama-swap,
+# llama-server, and other servers with an OpenAI-compatible API.
+# backend = "ollama"
 # ollama_url = "http://localhost:11434"
+# The /v1 suffix is needed. The context size can't be set by the client with
+# this API, so make sure the server is configured with a large enough one:
+# 4096 + 3072 per image, counting both document pages and few-shot examples.
+# openai_url = "http://localhost:8080/v1"
+# openai_api_key = "sk-example"
+# Ask the server to constrain the output to a JSON schema. Defaults to true,
+# except for qwen3 models on Ollama. Disable if the server rejects it.
+# structured_output = true
 # model = "qwen2.5vl:3b"
 # examples_dir = "./vision-examples"
 # max_few_shot_examples = 3

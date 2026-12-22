@@ -22,7 +22,7 @@ outcome.
 | Label | Values | Meaning |
 |-------|--------|---------|
 | `method` | `pdfrenamer` | Rule-based identification via pdfrename library |
-| | `vision` | VLM-based identification via Ollama |
+| | `vision` | VLM-based identification |
 | `status` | `success` | Document identified and Paperless updated |
 | | `not_found` | Ran to completion but found nothing to rename |
 | | `error` | Unexpected failure (processing exception, VLM timeout, connection error, …) |
@@ -90,26 +90,27 @@ sum(rate(documents_identified_total{method="pdfrenamer"}[1h]))
 
 ---
 
-## VLM / Ollama
+## VLM
 
-These metrics cover the Ollama API calls made by the vision path.
-All are labelled by `model` (the Ollama model name, e.g. `gemma3:12b`).
+These metrics cover the LLM server API calls made by the vision path,
+with either the `ollama` or the `openai` backend.
+All are labelled by `model` (the model name, e.g. `gemma3:12b`).
 
 ### `vlm_requests_total` — Counter
 
-Incremented once per Ollama `chat()` call sequence (i.e. once per
+Incremented once per VLM request sequence (i.e. once per
 document, after all retry attempts are exhausted).
 
 | Label | Values | Meaning |
 |-------|--------|---------|
-| `model` | e.g. `gemma3:12b` | Ollama model used |
+| `model` | e.g. `gemma3:12b` | Model used |
 | `status` | `success` | Response received and parsed successfully |
 | | `parse_error` | Response received but could not be parsed as valid JSON |
 | | `timeout` | All retry attempts exhausted due to read timeout |
 | | `connection_error` | All retry attempts exhausted due to transport/connection failure |
-| | `http_error` | Ollama returned an HTTP error status |
-| | `model_unavailable` | Model not found on the Ollama server at request time |
-| | `no_pages` | PDF rendered to zero pages; Ollama was never called |
+| | `http_error` | The server returned an HTTP error status, or an error mid-response |
+| | `model_unavailable` | Model not found on the server at request time; with the `openai` backend, any HTTP 404, which can also mean a wrong `openai_url` |
+| | `no_pages` | PDF rendered to zero pages; the server was never called |
 
 **Useful queries**
 
@@ -125,7 +126,7 @@ rate(vlm_requests_total{status="timeout"}[15m]) > 0
 
 ### `vlm_request_seconds` — Histogram
 
-Wall-clock time of the Ollama `chat()` call(s) for a single document,
+Wall-clock time of the VLM request(s) for a single document,
 including all retry attempts. Labelled by `model`.
 
 Buckets (seconds): `1, 5, 10, 30, 60, 120, 300, 600, 900`
@@ -143,8 +144,10 @@ histogram_quantile(0.95,
 
 ### `vlm_context_tokens` — Histogram
 
-The `num_ctx` value (context window size in tokens) computed and sent to
-Ollama for each request. This is calculated as:
+The estimated context window size (in tokens) needed by each request.
+Ollama is sent this value as `num_ctx`. OpenAI-compatible servers have no
+equivalent, so there it shows what the server should be configured to
+allow. This is calculated as:
 
 ```
 num_ctx = max(8192, 4096 + total_images × 3072)
@@ -182,19 +185,21 @@ vlm_few_shot_examples
 
 ---
 
-### Ollama timing breakdown — Histograms
+### Server timing breakdown — Histograms
 
-Ollama reports its own timing breakdown in the final chunk of each
-response. These histograms record it for every VLM request that received
+Ollama and llama.cpp (including behind llama-swap) report their own timing
+breakdown at the end of each response. Other OpenAI-compatible servers
+usually only report token counts; values that are not reported are not
+recorded. These histograms record it for every VLM request that received
 a response (`success` or `parse_error`); only the attempt that produced
 the response is counted. All are labelled by `model`.
 
 | Metric | Unit | Meaning |
 |--------|------|---------|
-| `vlm_load_seconds` | seconds | Time loading the model into memory; near zero when already loaded |
+| `vlm_load_seconds` | seconds | Time loading the model into memory; near zero when already loaded. Only reported by Ollama |
 | `vlm_prompt_eval_seconds` | seconds | Time processing the prompt (prefill), including image encoding |
 | `vlm_eval_seconds` | seconds | Time generating the response tokens (decode) |
-| `vlm_prompt_tokens` | tokens | Prompt tokens actually evaluated; lower than the full prompt when Ollama reuses its KV cache for the shared few-shot prefix |
+| `vlm_prompt_tokens` | tokens | Prompt tokens actually evaluated; lower than the full prompt when the server reuses its KV cache for the shared few-shot prefix |
 | `vlm_eval_tokens` | tokens | Response tokens generated |
 
 Buckets (seconds): `0.1, 0.5, 1, 5, 10, 30, 60, 120, 300, 600, 900`

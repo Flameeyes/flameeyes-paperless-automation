@@ -2,29 +2,32 @@
 #
 # SPDX-License-Identifier: MIT
 
+import asyncio
 import dataclasses
 import datetime
 import enum
 import json
 import re
 import time
+from collections.abc import Mapping
 from pathlib import Path
-
-import httpx
-import ollama
 
 from .config import Config
 from .default_objects import DefaultCustomField
+from .llm import (
+    ChatMessage,
+    LLMConnectionError,
+    LLMModelUnavailableError,
+    LLMResponseError,
+    LLMTimeoutError,
+    VlmTimings,
+    create_backend,
+)
 from .metrics import (
     document_identification_seconds,
     documents_identified_total,
     vlm_context_tokens,
-    vlm_eval_seconds,
-    vlm_eval_tokens,
     vlm_few_shot_examples,
-    vlm_load_seconds,
-    vlm_prompt_eval_seconds,
-    vlm_prompt_tokens,
     vlm_request_seconds,
     vlm_requests_total,
 )
@@ -215,6 +218,32 @@ If no duplicates are found, return: {{"clusters": []}}
 """
 
 
+# Overall time limit for text-only requests, in seconds.
+_TEXT_LLM_TIMEOUT = 300.0
+
+
+async def _text_chat(
+    *,
+    config: Config,
+    prompt: str,
+    schema: Mapping[str, object],
+    schema_name: str,
+    num_ctx: int,
+) -> str:
+    """Send a single text-only prompt, and return the response sans reasoning."""
+    backend = create_backend(config)
+    async with asyncio.timeout(_TEXT_LLM_TIMEOUT):
+        response = await backend.chat(
+            model=config.vision_model,
+            messages=[ChatMessage(role="user", content=prompt)],
+            schema=schema,
+            schema_name=schema_name,
+            num_ctx=num_ctx,
+            timeout=_TEXT_LLM_TIMEOUT,
+        )
+    return re.sub(r"<think>.*?</think>", "", response.text, flags=re.DOTALL).strip()
+
+
 async def cluster_with_llm(
     names: list[str],
     entity_type: str,
@@ -228,30 +257,21 @@ async def cluster_with_llm(
     if len(names) < 2:
         return []
 
-    effective_model = config.vision_model
-    client = ollama.AsyncClient(
-        host=config.vision_ollama_url,
-        timeout=httpx.Timeout(connect=30.0, read=300.0, write=None, pool=None),
-    )
-
     names_list = "\n".join(f"- {name}" for name in sorted(names))
     prompt = _CLUSTER_PROMPT.format(entity_type=entity_type, names_list=names_list)
 
-    use_format = "qwen3" not in effective_model.lower()
-
     try:
-        response = await client.chat(
-            model=effective_model,
-            messages=[ollama.Message(role="user", content=prompt)],
-            format=_CLUSTER_SCHEMA if use_format else None,
-            options=ollama.Options(temperature=0.0, num_ctx=8192),
+        raw_text = await _text_chat(
+            config=config,
+            prompt=prompt,
+            schema=_CLUSTER_SCHEMA,
+            schema_name="clusters",
+            num_ctx=8192,
         )
     except Exception as e:
         LOGGER.warning("Entity clustering LLM call failed: %r", e)
         return []
 
-    raw_text = (response.message.content or "").strip()
-    raw_text = re.sub(r"<think>.*?</think>", "", raw_text, flags=re.DOTALL).strip()
     LOGGER.debug("Cluster response for %s: %s", entity_type, raw_text)
 
     try:
@@ -281,51 +301,6 @@ class VisionComponents:
     account_holders: tuple[str, ...] = ()
     account_number: str | None = None
     document_number: str | None = None
-
-
-@dataclasses.dataclass(slots=True, kw_only=True)
-class VlmTimings:
-    """Ollama's timing breakdown for one VLM response, in seconds and tokens."""
-
-    total_seconds: float = 0.0
-    load_seconds: float = 0.0
-    prompt_eval_seconds: float = 0.0
-    eval_seconds: float = 0.0
-    prompt_tokens: int = 0
-    eval_tokens: int = 0
-
-    @classmethod
-    def from_response(cls, response: ollama.ChatResponse) -> "VlmTimings":
-        def seconds(nanoseconds: int | None) -> float:
-            return (nanoseconds or 0) / 1e9
-
-        return cls(
-            total_seconds=seconds(response.total_duration),
-            load_seconds=seconds(response.load_duration),
-            prompt_eval_seconds=seconds(response.prompt_eval_duration),
-            eval_seconds=seconds(response.eval_duration),
-            prompt_tokens=response.prompt_eval_count or 0,
-            eval_tokens=response.eval_count or 0,
-        )
-
-    def observe(self, model: str) -> None:
-        vlm_load_seconds.labels(model=model).observe(self.load_seconds)
-        vlm_prompt_eval_seconds.labels(model=model).observe(self.prompt_eval_seconds)
-        vlm_eval_seconds.labels(model=model).observe(self.eval_seconds)
-        vlm_prompt_tokens.labels(model=model).observe(self.prompt_tokens)
-        vlm_eval_tokens.labels(model=model).observe(self.eval_tokens)
-
-    def summary(self) -> str:
-        def rate(tokens: int, seconds: float) -> float:
-            return tokens / seconds if seconds else 0.0
-
-        return (
-            f"load {self.load_seconds:.1f}s, "
-            f"prompt {self.prompt_tokens} tok in {self.prompt_eval_seconds:.1f}s "
-            f"({rate(self.prompt_tokens, self.prompt_eval_seconds):.0f} tok/s), "
-            f"eval {self.eval_tokens} tok in {self.eval_seconds:.1f}s "
-            f"({rate(self.eval_tokens, self.eval_seconds):.1f} tok/s)"
-        )
 
 
 class FieldResult(enum.StrEnum):
@@ -578,33 +553,24 @@ async def _refine_correspondent(
     if not existing_names:
         return None
 
-    effective_model = config.vision_model
-    client = ollama.AsyncClient(
-        host=config.vision_ollama_url,
-        timeout=httpx.Timeout(connect=30.0, read=300.0, write=None, pool=None),
-    )
-
     existing_list = "\n".join(f"- {name}" for name in sorted(existing_names))
     prompt = _CORRESPONDENT_REFINE_PROMPT.format(
         extracted=extracted,
         existing_list=existing_list,
     )
 
-    use_format = "qwen3" not in effective_model.lower()
-
     try:
-        response = await client.chat(
-            model=effective_model,
-            messages=[ollama.Message(role="user", content=prompt)],
-            format=_CORRESPONDENT_MATCH_SCHEMA if use_format else None,
-            options=ollama.Options(temperature=0.0, num_ctx=4096),
+        raw_text = await _text_chat(
+            config=config,
+            prompt=prompt,
+            schema=_CORRESPONDENT_MATCH_SCHEMA,
+            schema_name="correspondent_match",
+            num_ctx=4096,
         )
     except Exception as e:
         LOGGER.warning("Correspondent refinement LLM call failed: %r", e)
         return None
 
-    raw_text = (response.message.content or "").strip()
-    raw_text = re.sub(r"<think>.*?</think>", "", raw_text, flags=re.DOTALL).strip()
     LOGGER.debug("Correspondent refinement response for '%s': %s", extracted, raw_text)
 
     try:
@@ -640,14 +606,16 @@ async def extract_with_vision(
     config: Config,
     model: str | None = None,
 ) -> tuple[VisionComponents | None, float, str, VlmTimings | None]:
-    """Call the Ollama VLM to extract document fields from PDF bytes.
+    """Call the VLM to extract document fields from PDF bytes.
 
     Returns a tuple of (result, elapsed_seconds, status, timings) where status
     is one of: "success", "parse_error", "timeout", "connection_error",
-    "http_error", "model_unavailable", "no_pages".  timings is Ollama's own
-    breakdown of the response, available only when a response was received.
+    "http_error", "model_unavailable", "no_pages".  timings is the
+    server's own breakdown of the response, available only when a response was
+    received and the server reports it.
     """
     effective_model = model or config.vision_model
+    backend = create_backend(config)
     images = pdf_to_images(
         pdf_bytes,
         max_pages=config.vision_pages_to_process,
@@ -665,21 +633,21 @@ async def extract_with_vision(
     known_names = _collect_known_names(few_shot)
     system_prompt = _build_system_prompt(config, known_names=known_names)
 
-    messages: list[ollama.Message] = [
-        ollama.Message(role="system", content=system_prompt),
+    messages: list[ChatMessage] = [
+        ChatMessage(role="system", content=system_prompt),
     ]
 
     # Few-shot examples as user/assistant turn pairs (first page only per example)
     for example in few_shot:
         messages.append(
-            ollama.Message(
+            ChatMessage(
                 role="user",
                 content=EXAMPLE_PROMPT,
-                images=[ollama.Image(value=example.images[0])],
+                images=[example.images[0]],
             )
         )
         messages.append(
-            ollama.Message(
+            ChatMessage(
                 role="assistant",
                 content=example.expected_json,
             )
@@ -687,35 +655,12 @@ async def extract_with_vision(
 
     # The actual document (all rendered pages)
     messages.append(
-        ollama.Message(
+        ChatMessage(
             role="user",
             content=USER_PROMPT,
-            images=[ollama.Image(value=img) for img in images],
+            images=images,
         )
     )
-
-    timeout = config.vision_timeout
-    client = ollama.AsyncClient(
-        host=config.vision_ollama_url,
-        timeout=httpx.Timeout(
-            connect=30.0, read=timeout or None, write=None, pool=None
-        ),
-    )
-
-    # Verify the model exists before sending the expensive request.
-    try:
-        await client.show(effective_model)
-    except ollama.ResponseError as e:
-        LOGGER.error("Model %s not available: %s", effective_model, e)
-        vlm_requests_total.labels(
-            model=effective_model, status="model_unavailable"
-        ).inc()
-        return None, 0.0, "model_unavailable", None
-
-    # Some models (e.g. qwen3-vl, thinking models) don't support Ollama's
-    # grammar-constrained JSON output well.  Skip the format parameter for
-    # those and rely on _parse_vision_response() instead.
-    use_format = "qwen3" not in effective_model.lower()
 
     # Scale context window with the number of images: each VLM image token
     # block is roughly 2,000-3,000 tokens depending on the model.  We budget
@@ -731,12 +676,11 @@ async def extract_with_vision(
 
     LOGGER.debug(
         "Sending %d messages (%d few-shot examples, %d document pages) to %s"
-        " (format=%s, num_ctx=%d, max_attempts=%d)",
+        " (num_ctx=%d, max_attempts=%d)",
         len(messages),
         len(few_shot),
         len(images),
         effective_model,
-        "schema" if use_format else "none",
         num_ctx,
         max_attempts,
     )
@@ -744,23 +688,16 @@ async def extract_with_vision(
 
     for attempt in range(1, max_attempts + 1):
         try:
-            stream = await client.chat(
+            response = await backend.chat(
                 model=effective_model,
                 messages=messages,
-                format=_RESPONSE_SCHEMA if use_format else None,
-                options=ollama.Options(temperature=0.0, num_ctx=num_ctx),
-                stream=True,
+                schema=_RESPONSE_SCHEMA,
+                schema_name="document_fields",
+                num_ctx=num_ctx,
+                timeout=config.vision_timeout or None,
             )
-            chunks: list[str] = []
-            timings: VlmTimings | None = None
-            async for chunk in stream:
-                if chunk.message.content:
-                    chunks.append(chunk.message.content)
-                if chunk.done:
-                    # Only the final chunk carries the timing breakdown.
-                    timings = VlmTimings.from_response(chunk)
             break  # Success
-        except httpx.TimeoutException as e:
+        except LLMTimeoutError as e:
             elapsed = time.monotonic() - start_time
             if attempt < max_attempts:
                 LOGGER.warning(
@@ -777,17 +714,11 @@ async def extract_with_vision(
             vlm_requests_total.labels(model=effective_model, status="timeout").inc()
             vlm_request_seconds.labels(model=effective_model).observe(elapsed)
             return None, elapsed, "timeout", None
-        except httpx.HTTPStatusError as e:
-            elapsed = time.monotonic() - start_time
-            LOGGER.error("Ollama HTTP error: %s", e)
-            vlm_requests_total.labels(model=effective_model, status="http_error").inc()
-            vlm_request_seconds.labels(model=effective_model).observe(elapsed)
-            return None, elapsed, "http_error", None
-        except httpx.TransportError as e:
+        except LLMConnectionError as e:
             elapsed = time.monotonic() - start_time
             if attempt < max_attempts:
                 LOGGER.warning(
-                    "Ollama connection error (attempt %d/%d, %.0fs): %s",
+                    "VLM connection error (attempt %d/%d, %.0fs): %s",
                     attempt,
                     max_attempts,
                     elapsed,
@@ -795,7 +726,7 @@ async def extract_with_vision(
                 )
                 continue
             LOGGER.error(
-                "Ollama connection failed after %d attempts (%.0fs): %s",
+                "VLM connection failed after %d attempts (%.0fs): %s",
                 attempt,
                 elapsed,
                 e,
@@ -805,15 +736,22 @@ async def extract_with_vision(
             ).inc()
             vlm_request_seconds.labels(model=effective_model).observe(elapsed)
             return None, elapsed, "connection_error", None
-        except ollama.ResponseError as e:
+        except LLMModelUnavailableError as e:
+            LOGGER.error("Model %s not available: %s", effective_model, e)
+            vlm_requests_total.labels(
+                model=effective_model, status="model_unavailable"
+            ).inc()
+            return None, 0.0, "model_unavailable", None
+        except LLMResponseError as e:
             elapsed = time.monotonic() - start_time
-            LOGGER.error("Ollama request failed: %s", e)
+            LOGGER.error("VLM request failed: %s", e)
             vlm_requests_total.labels(model=effective_model, status="http_error").inc()
             vlm_request_seconds.labels(model=effective_model).observe(elapsed)
             return None, elapsed, "http_error", None
 
     elapsed = time.monotonic() - start_time
-    raw_text = "".join(chunks)
+    raw_text = response.text
+    timings = response.timings
     LOGGER.debug("VLM response in %.1fs: %s", elapsed, raw_text)
     if timings is not None:
         LOGGER.info("VLM timings for %s: %s", effective_model, timings.summary())
