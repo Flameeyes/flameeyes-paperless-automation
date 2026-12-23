@@ -10,7 +10,7 @@ import contextlib
 import dataclasses
 import json
 from collections.abc import AsyncIterator, Generator, Mapping, Sequence
-from typing import Any, Literal
+from typing import Any, Final, Literal
 
 import httpx
 import ollama
@@ -24,6 +24,10 @@ from .metrics import (
     vlm_prompt_tokens,
 )
 from .utils import LOGGER
+
+# Limit on the tokens generated for each response, including any reasoning.
+# Without it, a model stuck repeating itself would never complete a response.
+MAX_RESPONSE_TOKENS: Final[int] = 16 * 1024
 
 
 class LLMError(Exception):
@@ -116,6 +120,16 @@ def _translate_transport_errors() -> Generator[None]:
         raise LLMConnectionError(repr(e)) from e
 
 
+def _warn_truncated(model: str, num_ctx: int) -> None:
+    LOGGER.warning(
+        "Response from %s was truncated: either it reached the limit of %d "
+        "tokens, or the context size is too small (estimated need: %d tokens)",
+        model,
+        MAX_RESPONSE_TOKENS,
+        num_ctx,
+    )
+
+
 class LLMBackend(abc.ABC):
     @abc.abstractmethod
     async def chat(
@@ -136,6 +150,8 @@ class LLMBackend(abc.ABC):
 
         The timeout, in seconds, applies to the wait for each piece of the
         response, not to the response as a whole.
+
+        Responses are cut short after MAX_RESPONSE_TOKENS tokens.
 
         Raises a subclass of LLMError on failure.
         """
@@ -191,7 +207,11 @@ class OllamaBackend(LLMBackend):
                         for message in messages
                     ],
                     format=dict(schema) if self._use_format(model) else None,
-                    options=ollama.Options(temperature=0.0, num_ctx=num_ctx),
+                    options=ollama.Options(
+                        temperature=0.0,
+                        num_ctx=num_ctx,
+                        num_predict=MAX_RESPONSE_TOKENS,
+                    ),
                     stream=True,
                 )
                 async for chunk in stream:
@@ -200,6 +220,8 @@ class OllamaBackend(LLMBackend):
                     if chunk.done:
                         # Only the final chunk carries the timing breakdown.
                         timings = self._timings(chunk)
+                        if chunk.done_reason == "length":
+                            _warn_truncated(model, num_ctx)
             except ollama.ResponseError as e:
                 raise LLMResponseError(str(e)) from e
             finally:
@@ -255,6 +277,9 @@ class OpenAIBackend(LLMBackend):
             "model": model,
             "messages": [self._message(message) for message in messages],
             "temperature": 0.0,
+            # Deprecated by OpenAI in favour of max_completion_tokens, but more
+            # widely supported by local servers.
+            "max_tokens": MAX_RESPONSE_TOKENS,
             "stream": True,
             "stream_options": {"include_usage": True},
         }
@@ -301,13 +326,7 @@ class OpenAIBackend(LLMBackend):
                         if content := (choice.get("delta") or {}).get("content"):
                             chunks.append(content)
                         if choice.get("finish_reason") == "length":
-                            LOGGER.warning(
-                                "Response from %s was truncated; the server's "
-                                "context size may be too small (estimated need: "
-                                "%d tokens)",
-                                model,
-                                num_ctx,
-                            )
+                            _warn_truncated(model, num_ctx)
 
         return ChatResult(
             text="".join(chunks), timings=self._timings(usage, llama_timings)

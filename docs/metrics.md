@@ -206,7 +206,7 @@ Buckets (seconds): `0.1, 0.5, 1, 5, 10, 30, 60, 120, 300, 600, 900`
 
 Buckets (prompt tokens): `64, 256, 1024, 2048, 4096, 8192, 16384, 32768, 65536`
 
-Buckets (response tokens): `16, 32, 64, 128, 256, 512, 1024, 2048, 4096`
+Buckets (response tokens): `16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384`
 
 **Useful queries**
 

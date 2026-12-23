@@ -109,10 +109,10 @@ vlm_prompt_tokens = Histogram(
     buckets=[64, 256, 1024, 2048, 4096, 8192, 16384, 32768, 65536],
 )
 
-# Response tokens generated.
+# Response tokens generated.  The last bucket is the limit set on requests.
 vlm_eval_tokens = Histogram(
     "vlm_eval_tokens",
     "Response tokens generated for a VLM request",
     ["model"],
-    buckets=[16, 32, 64, 128, 256, 512, 1024, 2048, 4096],
+    buckets=[16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384],
 )
